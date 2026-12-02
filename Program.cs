@@ -1,0 +1,622 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using System.Speech.Recognition;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace VoiceKeys
+{
+    internal static class Program
+    {
+        [STAThread]
+        private static void Main()
+        {
+            bool createdNew;
+            using (Mutex mutex = new Mutex(true, "VoiceKeys.SingleInstance", out createdNew))
+            {
+                if (!createdNew)
+                {
+                    return;
+                }
+
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.Run(new TrayApp());
+            }
+        }
+    }
+
+    internal sealed class TrayApp : ApplicationContext
+    {
+        private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string RunName = "VoiceKeys";
+
+        private const byte VkMediaNext = 0xB0;
+        private const byte VkMediaPrev = 0xB1;
+        private const byte VkMediaStop = 0xB2;
+        private const byte VkMediaPlayPause = 0xB3;
+        private const byte VkVolumeMute = 0xAD;
+        private const byte VkVolumeDown = 0xAE;
+        private const byte VkVolumeUp = 0xAF;
+
+        private const uint KeyEventExtended = 0x0001;
+        private const uint KeyEventKeyUp = 0x0002;
+
+        private readonly NotifyIcon _tray;
+        private readonly ContextMenuStrip _menu;
+        private readonly ToolStripMenuItem _listenItem;
+        private readonly ToolStripMenuItem _wakeItem;
+        private readonly ToolStripMenuItem _beepItem;
+        private readonly ToolStripMenuItem _startupItem;
+
+        private SpeechRecognitionEngine _engine;
+        private RecognizerInfo _recognizer;
+        private System.Windows.Forms.Timer _restartTimer;
+
+        private bool _listening = true;
+        private bool _requireWake = true;
+        private bool _beep = true;
+        private bool _micWarned;
+        private bool _disposed;
+        private string _last = "Starting";
+
+        [DllImport("user32.dll")]
+        private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+        [DllImport("user32.dll")]
+        private static extern bool DestroyIcon(IntPtr hIcon);
+
+        public TrayApp()
+        {
+            _tray = new NotifyIcon();
+            _tray.Icon = CreateIcon();
+            SetTrayText("Starting");
+            _tray.Visible = true;
+
+            _menu = new ContextMenuStrip();
+
+            _listenItem = new ToolStripMenuItem("Listening");
+            _listenItem.Checked = true;
+            _listenItem.Click += delegate { SetListening(!_listening); };
+            _menu.Items.Add(_listenItem);
+
+            _wakeItem = new ToolStripMenuItem("Require \"computer\"");
+            _wakeItem.Checked = true;
+            _wakeItem.Click += delegate
+            {
+                _requireWake = !_requireWake;
+                _wakeItem.Checked = _requireWake;
+                RebuildGrammar();
+                SetTrayText(_requireWake ? "Wake word on" : "Wake word off");
+            };
+            _menu.Items.Add(_wakeItem);
+
+            _beepItem = new ToolStripMenuItem("Beep on command");
+            _beepItem.Checked = true;
+            _beepItem.Click += delegate
+            {
+                _beep = !_beep;
+                _beepItem.Checked = _beep;
+            };
+            _menu.Items.Add(_beepItem);
+
+            _menu.Items.Add(new ToolStripSeparator());
+
+            _startupItem = new ToolStripMenuItem("Start with Windows");
+            _startupItem.Checked = IsStartupEnabled();
+            _startupItem.Click += delegate
+            {
+                bool wanted = !_startupItem.Checked;
+                if (SetStartup(wanted))
+                {
+                    _startupItem.Checked = wanted;
+                }
+            };
+            _menu.Items.Add(_startupItem);
+
+            ToolStripMenuItem commandsItem = new ToolStripMenuItem("Commands...");
+            commandsItem.Click += delegate { ShowCommands(); };
+            _menu.Items.Add(commandsItem);
+
+            _menu.Items.Add(new ToolStripSeparator());
+
+            ToolStripMenuItem exitItem = new ToolStripMenuItem("Exit");
+            exitItem.Click += delegate
+            {
+                Dispose();
+                ExitThread();
+            };
+            _menu.Items.Add(exitItem);
+
+            _tray.ContextMenuStrip = _menu;
+            _tray.DoubleClick += delegate { SetListening(!_listening); };
+
+            SystemEvents.PowerModeChanged += OnPowerModeChanged;
+
+            StartEngine();
+        }
+
+        private void StartEngine()
+        {
+            try
+            {
+                ReadOnlyCollection<RecognizerInfo> installed = SpeechRecognitionEngine.InstalledRecognizers();
+                if (installed == null || installed.Count == 0)
+                {
+                    SetTrayText("No speech recognizer");
+                    _tray.ShowBalloonTip(8000, "VoiceKeys",
+                        "Windows has no speech recognizer installed. Open Settings > Time & Language > Speech and add your language, then restart VoiceKeys.",
+                        ToolTipIcon.Warning);
+                    _listenItem.Enabled = false;
+                    return;
+                }
+
+                _recognizer = PickRecognizer(installed);
+                _engine = new SpeechRecognitionEngine(_recognizer);
+                _engine.SetInputToDefaultAudioDevice();
+                _engine.LoadGrammar(BuildGrammar());
+
+                _engine.SpeechRecognized += OnSpeechRecognized;
+                _engine.SpeechRecognitionRejected += OnSpeechRejected;
+                _engine.RecognizeCompleted += OnRecognizeCompleted;
+
+                _engine.RecognizeAsync(RecognizeMode.Multiple);
+                _micWarned = false;
+
+                SetTrayText("Listening");
+
+                if (_recognizer.Culture.TwoLetterISOLanguageName != "en")
+                {
+                    _tray.ShowBalloonTip(8000, "VoiceKeys",
+                        "Windows is using the " + _recognizer.Culture.DisplayName +
+                        " speech engine, but VoiceKeys commands are English. Install English speech in Windows Settings, then restart VoiceKeys.",
+                        ToolTipIcon.Warning);
+                }
+                else
+                {
+                    _tray.ShowBalloonTip(4000, "VoiceKeys is listening",
+                        _requireWake
+                            ? "Say \"computer next\" or \"computer pause\"."
+                            : "Say \"next\" or \"pause\".",
+                        ToolTipIcon.Info);
+                }
+            }
+            catch (Exception ex)
+            {
+                SetTrayText("Mic unavailable");
+                if (!_micWarned)
+                {
+                    _micWarned = true;
+                    _tray.ShowBalloonTip(8000, "VoiceKeys could not start",
+                        "Check that a microphone is connected and allowed for desktop apps.\n\n" + ex.Message,
+                        ToolTipIcon.Error);
+                }
+                ScheduleRestart(5000);
+            }
+        }
+
+        private static RecognizerInfo PickRecognizer(ReadOnlyCollection<RecognizerInfo> installed)
+        {
+            RecognizerInfo best = null;
+
+            foreach (RecognizerInfo info in installed)
+            {
+                if (string.Equals(info.Culture.Name, "en-US", StringComparison.OrdinalIgnoreCase))
+                {
+                    return info;
+                }
+            }
+
+            foreach (RecognizerInfo info in installed)
+            {
+                if (string.Equals(info.Culture.TwoLetterISOLanguageName, "en", StringComparison.OrdinalIgnoreCase))
+                {
+                    best = info;
+                    break;
+                }
+            }
+
+            return best != null ? best : installed[0];
+        }
+
+        private Grammar BuildGrammar()
+        {
+            Choices commands = new Choices();
+
+            Add(commands, "playpause", "play", "pause", "play pause", "resume", "continue");
+            Add(commands, "next", "next track", "next song", "skip", "skip song", "skip track");
+            Add(commands, "prev", "previous", "previous track", "previous song", "last song");
+            Add(commands, "stop", "stop music", "stop the music", "stop playback");
+            Add(commands, "volup", "volume up", "louder", "turn it up", "increase volume");
+            Add(commands, "voldown", "volume down", "quieter", "turn it down", "decrease volume", "lower volume");
+            Add(commands, "mute", "mute sound", "unmute", "toggle mute", "silence");
+
+            GrammarBuilder builder = new GrammarBuilder();
+            builder.Culture = _recognizer.Culture;
+            if (_requireWake)
+            {
+                builder.Append("computer");
+            }
+            builder.Append(commands);
+
+            Grammar grammar = new Grammar(builder);
+            grammar.Name = "media commands";
+            return grammar;
+        }
+
+        private static void Add(Choices choices, string value, params string[] phrases)
+        {
+            foreach (string phrase in phrases)
+            {
+                choices.Add(new SemanticResultValue(phrase, value));
+            }
+        }
+
+        private void RebuildGrammar()
+        {
+            if (_engine == null)
+            {
+                return;
+            }
+
+            try
+            {
+                _engine.UnloadAllGrammars();
+                _engine.LoadGrammar(BuildGrammar());
+            }
+            catch (Exception ex)
+            {
+                SetTrayText("Grammar error");
+                _tray.ShowBalloonTip(5000, "VoiceKeys", ex.Message, ToolTipIcon.Error);
+            }
+        }
+
+        private void OnSpeechRecognized(object sender, SpeechRecognizedEventArgs e)
+        {
+            if (!_listening || e.Result == null || e.Result.Semantics == null || e.Result.Semantics.Value == null)
+            {
+                return;
+            }
+
+            string command = Convert.ToString(e.Result.Semantics.Value);
+
+            if (e.Result.Confidence < 0.60f)
+            {
+                SetTrayText("Heard \"" + e.Result.Text + "\" (unsure)");
+                return;
+            }
+
+            Execute(command);
+        }
+
+        private void OnSpeechRejected(object sender, SpeechRecognitionRejectedEventArgs e)
+        {
+            if (_engine != null && _listening)
+            {
+                SetTrayText("Listening");
+            }
+        }
+
+        private void OnRecognizeCompleted(object sender, RecognizeCompletedEventArgs e)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (e.Error != null)
+            {
+                SetTrayText("Mic error");
+                ScheduleRestart(3000);
+            }
+        }
+
+        private void Execute(string command)
+        {
+            switch (command)
+            {
+                case "playpause":
+                    Tap(VkMediaPlayPause);
+                    Confirm("Play / Pause");
+                    break;
+                case "next":
+                    Tap(VkMediaNext);
+                    Confirm("Next track");
+                    break;
+                case "prev":
+                    Tap(VkMediaPrev);
+                    Confirm("Previous track");
+                    break;
+                case "stop":
+                    Tap(VkMediaStop);
+                    Confirm("Stop");
+                    break;
+                case "volup":
+                    Tap(VkVolumeUp);
+                    Confirm("Volume up");
+                    break;
+                case "voldown":
+                    Tap(VkVolumeDown);
+                    Confirm("Volume down");
+                    break;
+                case "mute":
+                    Tap(VkVolumeMute);
+                    Confirm("Mute");
+                    break;
+            }
+        }
+
+        private void Confirm(string label)
+        {
+            SetTrayText(label);
+
+            if (!_beep)
+            {
+                return;
+            }
+
+            try
+            {
+                Console.Beep(1400, 45);
+            }
+            catch
+            {
+                // Some audio drivers do not expose the system beep.
+            }
+        }
+
+        private static void Tap(byte virtualKey)
+        {
+            keybd_event(virtualKey, 0, KeyEventExtended, UIntPtr.Zero);
+            keybd_event(virtualKey, 0, KeyEventExtended | KeyEventKeyUp, UIntPtr.Zero);
+        }
+
+        private void SetListening(bool listening)
+        {
+            _listening = listening;
+            _listenItem.Checked = listening;
+            SetTrayText(listening ? "Listening" : "Paused");
+
+            if (_engine == null)
+            {
+                return;
+            }
+
+            try
+            {
+                if (listening)
+                {
+                    _engine.RecognizeAsync(RecognizeMode.Multiple);
+                }
+                else
+                {
+                    _engine.RecognizeAsyncCancel();
+                }
+            }
+            catch
+            {
+                // Engine may be restarting.
+            }
+        }
+
+        private void ScheduleRestart(int milliseconds)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (_restartTimer != null)
+            {
+                _restartTimer.Stop();
+                _restartTimer.Dispose();
+                _restartTimer = null;
+            }
+
+            _restartTimer = new System.Windows.Forms.Timer();
+            _restartTimer.Interval = milliseconds;
+            _restartTimer.Tick += delegate
+            {
+                _restartTimer.Stop();
+                _restartTimer.Dispose();
+                _restartTimer = null;
+
+                if (_disposed)
+                {
+                    return;
+                }
+
+                try
+                {
+                    if (_engine != null)
+                    {
+                        _engine.Dispose();
+                        _engine = null;
+                    }
+                }
+                catch
+                {
+                }
+
+                StartEngine();
+            };
+            _restartTimer.Start();
+        }
+
+        private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode != PowerModes.Resume)
+            {
+                return;
+            }
+
+            try
+            {
+                if (_engine != null)
+                {
+                    _engine.Dispose();
+                    _engine = null;
+                }
+            }
+            catch
+            {
+            }
+
+            StartEngine();
+        }
+
+        private void SetTrayText(string text)
+        {
+            _last = text;
+            string value = "VoiceKeys - " + text;
+            if (value.Length > 63)
+            {
+                value = value.Substring(0, 63);
+            }
+            _tray.Text = value;
+        }
+
+        private void ShowCommands()
+        {
+            string prefix = _requireWake ? "\"computer\" + " : "";
+            MessageBox.Show(
+                "Say " + prefix + "one of:\n\n" +
+                "  play / pause / resume\n" +
+                "  next / skip\n" +
+                "  previous\n" +
+                "  stop music\n" +
+                "  volume up / louder\n" +
+                "  volume down / quieter\n" +
+                "  mute / unmute\n\n" +
+                "The commands control whatever is playing: Spotify, YouTube, VLC, Media Player.",
+                "VoiceKeys commands",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+        }
+
+        private static bool IsStartupEnabled()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKey, false))
+                {
+                    if (key == null)
+                    {
+                        return false;
+                    }
+                    return key.GetValue(RunName) != null;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private bool SetStartup(bool enabled)
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKey, true))
+                {
+                    if (key == null)
+                    {
+                        return false;
+                    }
+
+                    if (enabled)
+                    {
+                        key.SetValue(RunName, "\"" + Application.ExecutablePath + "\"");
+                    }
+                    else
+                    {
+                        key.DeleteValue(RunName, false);
+                    }
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Could not change the startup setting.\n\n" + ex.Message,
+                    "VoiceKeys", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+        }
+
+        private static Icon CreateIcon()
+        {
+            Bitmap bitmap = new Bitmap(32, 32);
+            using (Graphics g = Graphics.FromImage(bitmap))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Color.Transparent);
+
+                Color purple = Color.FromArgb(81, 78, 179);
+                using (SolidBrush brush = new SolidBrush(purple))
+                {
+                    g.FillEllipse(brush, 11, 2, 10, 16);
+                    g.FillRectangle(brush, 15, 18, 2, 6);
+                    g.FillRectangle(brush, 10, 24, 12, 2);
+                }
+
+                using (Pen pen = new Pen(purple, 2))
+                {
+                    g.DrawArc(pen, 8, 7, 16, 15, 0, 180);
+                }
+            }
+
+            IntPtr handle = bitmap.GetHicon();
+            Icon icon = Icon.FromHandle(handle);
+            Icon clone = (Icon)icon.Clone();
+            DestroyIcon(handle);
+            bitmap.Dispose();
+            return clone;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _disposed = true;
+                SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+
+                if (_restartTimer != null)
+                {
+                    _restartTimer.Stop();
+                    _restartTimer.Dispose();
+                    _restartTimer = null;
+                }
+
+                if (_engine != null)
+                {
+                    try
+                    {
+                        _engine.Dispose();
+                    }
+                    catch
+                    {
+                    }
+                    _engine = null;
+                }
+
+                if (_tray != null)
+                {
+                    _tray.Visible = false;
+                    _tray.Dispose();
+                }
+
+                if (_menu != null)
+                {
+                    _menu.Dispose();
+                }
+            }
+
+            base.Dispose(disposing);
+        }
+    }
+}
