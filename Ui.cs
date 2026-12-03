@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Windows.Forms;
 
@@ -241,6 +242,17 @@ namespace VoiceKeys
     internal sealed class SectionHeader : Panel
     {
         private string _prefix = "PREFIX  computer +";
+        private string _count = "07";
+
+        public void SetCount(int value)
+        {
+            string next = value.ToString("00");
+            if (next != _count)
+            {
+                _count = next;
+                Invalidate();
+            }
+        }
 
         public void SetPrefix(bool requireWake)
         {
@@ -263,12 +275,28 @@ namespace VoiceKeys
             {
                 Theme.Draw(g, "+  COMMAND SET", label, Theme.Muted,
                     new Rectangle(16, 0, 200, Height), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
-                Theme.Draw(g, "07", tag, Theme.Emerald,
+                Theme.Draw(g, _count, tag, Theme.Emerald,
                     new Rectangle(150, 0, 30, Height), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
                 Theme.Draw(g, _prefix, tag, Theme.Dim,
                     new Rectangle(Width - 330, 0, 314, Height),
                     TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
             }
+        }
+    }
+
+    internal sealed class HudRow
+    {
+        public string Index;
+        public string Phrase;
+        public string Aliases;
+        public string Action;
+
+        public HudRow(string index, string phrase, string aliases, string action)
+        {
+            Index = index;
+            Phrase = phrase;
+            Aliases = aliases;
+            Action = action;
         }
     }
 
@@ -310,7 +338,7 @@ namespace VoiceKeys
     internal sealed class HudForm : Form
     {
         private const int W = 780;
-        private const int H = 600;
+        private const int MaxRows = 12;
 
         private readonly Func<HudState> _state;
         private readonly Action _toggle;
@@ -322,15 +350,21 @@ namespace VoiceKeys
         private readonly HudButton _pause;
         private readonly Timer _poll;
 
-        public HudForm(Func<HudState> state, Action toggle)
+        public HudForm(Func<HudState> state, Action toggle, List<HudRow> rows)
         {
             _state = state;
             _toggle = toggle;
 
+            if (rows.Count > MaxRows)
+            {
+                rows = rows.GetRange(0, MaxRows);
+            }
+            int h = 156 + (rows.Count * 50) + 24 + 70;
+
             Text = "VoiceKeys";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(W + 2, H + 2);
+            ClientSize = new Size(W + 2, h + 2);
             BackColor = Theme.Border;
             Padding = new Padding(1);
             ShowInTaskbar = false;
@@ -376,32 +410,22 @@ namespace VoiceKeys
 
             _section = new SectionHeader();
             _section.SetBounds(0, 120, W, 36);
+            _section.SetCount(rows.Count);
             _section.MouseDown += DragWindow;
 
-            Panel rows = new Panel();
-            rows.SetBounds(0, 156, W, 350);
-            rows.BackColor = Theme.Bg;
+            Panel rowsHost = new Panel();
+            rowsHost.SetBounds(0, 156, W, rows.Count * 50);
+            rowsHost.BackColor = Theme.Bg;
 
-            string[,] commands = new string[,]
+            for (int i = 0; i < rows.Count; i++)
             {
-                { "01", "play / pause", "resume \u00b7 continue", "PLAY / PAUSE" },
-                { "02", "next", "next track \u00b7 skip song", "NEXT TRACK" },
-                { "03", "previous", "previous track \u00b7 last song", "PREVIOUS" },
-                { "04", "stop", "stop music \u00b7 stop playback", "STOP" },
-                { "05", "volume up", "louder \u00b7 turn it up", "VOLUME +" },
-                { "06", "volume down", "quieter \u00b7 turn it down", "VOLUME \u2212" },
-                { "07", "mute", "unmute \u00b7 silence", "MUTE" }
-            };
-
-            for (int i = 0; i < commands.GetLength(0); i++)
-            {
-                CommandRow row = new CommandRow(commands[i, 0], commands[i, 1], commands[i, 2], commands[i, 3]);
+                CommandRow row = new CommandRow(rows[i].Index, rows[i].Phrase, rows[i].Aliases, rows[i].Action);
                 row.SetBounds(0, i * 50, W, 50);
-                rows.Controls.Add(row);
+                rowsHost.Controls.Add(row);
             }
 
             Panel meta = new Panel();
-            meta.SetBounds(0, 506, W, 24);
+            meta.SetBounds(0, 156 + (rows.Count * 50), W, 24);
             meta.BackColor = Theme.Bg;
             meta.Paint += delegate(object s, PaintEventArgs e)
             {
@@ -416,7 +440,7 @@ namespace VoiceKeys
             };
 
             Panel footer = new Panel();
-            footer.SetBounds(0, H - 70, W, 70);
+            footer.SetBounds(0, h - 70, W, 70);
             footer.BackColor = Theme.Bg;
             footer.Paint += delegate(object s, PaintEventArgs e)
             {
@@ -445,7 +469,7 @@ namespace VoiceKeys
             root.Controls.Add(meta);
             root.Controls.Add(footer);
             root.Controls.Add(_section);
-            root.Controls.Add(rows);
+            root.Controls.Add(rowsHost);
             root.Controls.Add(_heard);
             root.Controls.Add(_engine);
             root.Controls.Add(_wake);

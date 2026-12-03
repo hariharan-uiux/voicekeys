@@ -1,0 +1,15 @@
+# VoiceKeys custom commands
+# ---------------------------------------------------------------------------
+# One command per line:   phrases => action
+# Phrases can be separated with "|" to add aliases.
+#
+#   media:playpause | media:next | media:prev | media:stop
+#   key:win+d        | key:ctrl+shift+esc | key:alt+tab
+#   url:https://...  | app:notepad.exe | app:code "C:\path"
+#
+# Restart VoiceKeys, or use "Reload commands" in the tray menu.
+# ---------------------------------------------------------------------------
+
+open youtube   => url:https://www.youtube.com
+open notepad   => app:notepad.exe
+lock screen    => app:rundll32.exe user32.dll,LockWorkStation

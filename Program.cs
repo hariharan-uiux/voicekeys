@@ -68,6 +68,8 @@ namespace VoiceKeys
         private string _lastHeard = "";
         private int _lastConfidence;
         private HudForm _hud;
+        private int _hudRows = -1;
+        private List<CustomAction> _custom = new List<CustomAction>();
 
         [DllImport("user32.dll")]
         private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
@@ -136,6 +138,15 @@ namespace VoiceKeys
             commandsItem.Click += delegate { ShowHud(); };
             _menu.Items.Add(Style(commandsItem));
 
+            ToolStripMenuItem reloadItem = new ToolStripMenuItem("Reload commands");
+            reloadItem.Click += delegate
+            {
+                LoadCommands();
+                RebuildGrammar();
+                SetTrayText(_custom.Count + " custom commands");
+            };
+            _menu.Items.Add(Style(reloadItem));
+
             _menu.Items.Add(new ToolStripSeparator());
 
             ToolStripMenuItem exitItem = new ToolStripMenuItem("Exit");
@@ -151,6 +162,7 @@ namespace VoiceKeys
 
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
+            LoadCommands();
             StartEngine();
         }
 
@@ -252,6 +264,18 @@ namespace VoiceKeys
             Add(commands, "voldown", "volume down", "quieter", "turn it down", "decrease volume", "lower volume");
             Add(commands, "mute", "mute sound", "unmute", "toggle mute", "silence");
 
+            for (int i = 0; i < _custom.Count; i++)
+            {
+                try
+                {
+                    commands.Add(new SemanticResultValue(_custom[i].Phrase, "__cmd" + i));
+                }
+                catch
+                {
+                    // A custom phrase that duplicates a built-in is skipped.
+                }
+            }
+
             GrammarBuilder builder = new GrammarBuilder();
             builder.Culture = _recognizer.Culture;
             if (_requireWake)
@@ -336,6 +360,28 @@ namespace VoiceKeys
 
         private void Execute(string command)
         {
+            if (command != null && command.StartsWith("__cmd", StringComparison.Ordinal))
+            {
+                int index;
+                if (int.TryParse(command.Substring(5), out index) && index >= 0 && index < _custom.Count)
+                {
+                    CustomAction custom = _custom[index];
+                    try
+                    {
+                        ActionRunner.Run(custom);
+                        Confirm(custom.Label);
+                    }
+                    catch (Exception ex)
+                    {
+                        SetTrayText("Command failed");
+                        _tray.ShowBalloonTip(5000, "VoiceKeys",
+                            "Could not run \"" + custom.Phrase + "\".\n\n" + ex.Message,
+                            ToolTipIcon.Error);
+                    }
+                }
+                return;
+            }
+
             switch (command)
             {
                 case "playpause":
@@ -501,21 +547,71 @@ namespace VoiceKeys
 
         private void ShowHud()
         {
+            List<HudRow> rows = BuildRows();
+
             if (_hud != null && !_hud.IsDisposed)
             {
-                if (_hud.WindowState == FormWindowState.Minimized)
+                if (_hudRows == rows.Count)
                 {
-                    _hud.WindowState = FormWindowState.Normal;
+                    if (_hud.WindowState == FormWindowState.Minimized)
+                    {
+                        _hud.WindowState = FormWindowState.Normal;
+                    }
+                    _hud.Activate();
+                    _hud.RefreshState();
+                    return;
                 }
+
+                Point last = _hud.Location;
+                _hud.FormClosed -= OnHudClosed;
+                _hud.Dispose();
+                _hud = null;
+
+                _hud = new HudForm(GetHudState, delegate { SetListening(!_listening); }, rows);
+                _hud.FormClosed += OnHudClosed;
+                _hud.Location = last;
+                _hud.Show();
                 _hud.Activate();
-                _hud.RefreshState();
+                _hudRows = rows.Count;
                 return;
             }
 
-            _hud = new HudForm(GetHudState, delegate { SetListening(!_listening); });
-            _hud.FormClosed += delegate { _hud = null; };
+            _hud = new HudForm(GetHudState, delegate { SetListening(!_listening); }, rows);
+            _hud.FormClosed += OnHudClosed;
             _hud.Show();
             _hud.Activate();
+            _hudRows = rows.Count;
+        }
+
+        private void OnHudClosed(object sender, FormClosedEventArgs e)
+        {
+            _hud = null;
+            _hudRows = -1;
+        }
+
+        private List<HudRow> BuildRows()
+        {
+            List<HudRow> rows = new List<HudRow>();
+            rows.Add(new HudRow("01", "play / pause", "resume \u00b7 continue", "PLAY / PAUSE"));
+            rows.Add(new HudRow("02", "next", "next track \u00b7 skip song", "NEXT TRACK"));
+            rows.Add(new HudRow("03", "previous", "previous track \u00b7 last song", "PREVIOUS"));
+            rows.Add(new HudRow("04", "stop", "stop music \u00b7 stop playback", "STOP"));
+            rows.Add(new HudRow("05", "volume up", "louder \u00b7 turn it up", "VOLUME +"));
+            rows.Add(new HudRow("06", "volume down", "quieter \u00b7 turn it down", "VOLUME \u2212"));
+            rows.Add(new HudRow("07", "mute", "unmute \u00b7 silence", "MUTE"));
+
+            for (int i = 0; i < _custom.Count; i++)
+            {
+                rows.Add(new HudRow((rows.Count + 1).ToString("00"),
+                    _custom[i].Phrase, _custom[i].Aliases, _custom[i].Label));
+            }
+
+            return rows;
+        }
+
+        private void LoadCommands()
+        {
+            _custom = ActionFile.Load(ActionFile.DefaultPath);
         }
 
         private HudState GetHudState()

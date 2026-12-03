@@ -32,6 +32,9 @@ Say **"computer next"**, **"computer pause"**, **"computer louder"**.
 | computer volume down / quieter | Volume - |
 | computer mute / unmute | Mute toggle |
 
+Anything else you want to say goes in `commands.txt`; see
+[Add your own commands](#add-your-own-commands).
+
 The commands send the standard Windows media keys, so they control whatever is
 playing: Spotify, YouTube in a browser, VLC, Media Player.
 
@@ -75,6 +78,45 @@ monospace labels, flat hover.
 
 Nothing is fetched at runtime. The panel only reads state the app already keeps
 in memory.
+
+## Add your own commands
+
+`commands.txt` sits next to `VoiceKeys.exe`. One command per line, in the form
+`phrases => action`:
+
+```text
+open youtube   => url:https://www.youtube.com
+open notepad   => app:notepad.exe
+lock screen    => app:rundll32.exe user32.dll,LockWorkStation
+lock pc | lock screen => key:win+l
+skip           => media:next
+```
+
+Rules:
+
+- Phrases before `=>` are lowercase words; separate aliases with `|`.
+- The wake word still applies, so `"computer open youtube"` fires it. Turn
+  `Require "computer"` off for bare phrases.
+- Blank lines and lines starting with `#` are ignored. A line with an unknown
+  action or key is skipped, so a typo cannot break the rest of the file.
+- After editing, choose **Reload commands** in the tray menu (or restart the
+  app). New phrases show up at the bottom of the command panel, numbered from
+  08, and the panel grows to fit, up to 12 rows.
+
+| Action | What it does | Examples |
+| :--- | :--- | :--- |
+| `media:` | Sends a media key | `media:playpause`, `media:next`, `media:prev`, `media:stop` |
+| `key:` | Presses a key combination | `key:win+d`, `key:ctrl+shift+esc`, `key:alt+tab` |
+| `url:` | Opens a link in the default browser | `url:https://music.youtube.com` |
+| `app:` | Starts a program, optional arguments | `app:notepad.exe`, `app:rundll32.exe user32.dll,LockWorkStation` |
+
+Keys you can name after `key:` and as the last part of a combination: `a`-`z`,
+`0`-`9`, `f1`-`f24`, `space`, `enter`, `tab`, `esc`, `backspace`, `delete`,
+`insert`, `home`, `end`, `pageup`, `pagedown`, `left`, `up`, `right`, `down`,
+`printscreen`. Modifiers: `win`, `ctrl`, `shift`, `alt`.
+
+The panel reads the file when the app starts and when you pick **Reload
+commands**; nothing is downloaded and no other file is touched.
 
 ## Rebuild from source
 
@@ -122,6 +164,8 @@ The app has no network code at all.
 - `VoiceKeys.exe` - the app (44 KB).
 - `Program.cs` - tray app, speech engine, commands, C# 5 compatible.
 - `Ui.cs` - Monolith Technical Grid theme, command panel and tray menu renderer.
+- `Actions.cs` - reads `commands.txt` and runs url / app / key / media actions.
+- `commands.txt` - your own phrases, with a few examples.
 - `VoiceKeys.csproj` - SDK-style project targeting .NET Framework 4.8.
 - `app.ico` - tray/exe icon.
 - `build.bat` - one-command build with the built-in Windows compiler.
