@@ -4,9 +4,9 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net48</TargetFramework>
     <AssemblyName>VoiceKeys</AssemblyName>
-    <Version>1.1.0</Version>
-    <AssemblyVersion>1.1.0.0</AssemblyVersion>
-    <FileVersion>1.1.0.0</FileVersion>
+    <Version>1.2.0</Version>
+    <AssemblyVersion>1.2.0.0</AssemblyVersion>
+    <FileVersion>1.2.0.0</FileVersion>
     <RootNamespace>VoiceKeys</RootNamespace>
     <LangVersion>5</LangVersion>
     <DebugType>none</DebugType>
@@ -20,7 +20,7 @@
     <Compile Include="Program.cs" />
     <Compile Include="Ui.cs" />
     <Compile Include="Actions.cs" />
-    <Compile Include="VoiceRing.cs" />
+    <Compile Include="VoiceOrb.cs" />
     <Reference Include="System" />
     <Reference Include="System.Core" />
     <Reference Include="System.Drawing" />

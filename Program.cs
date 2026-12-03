@@ -54,7 +54,7 @@ namespace VoiceKeys
         private readonly ToolStripMenuItem _wakeItem;
         private readonly ToolStripMenuItem _beepItem;
         private readonly ToolStripMenuItem _startupItem;
-        private readonly ToolStripMenuItem _ringItem;
+        private readonly ToolStripMenuItem _orbItem;
 
         private SpeechRecognitionEngine _engine;
         private RecognizerInfo _recognizer;
@@ -62,7 +62,7 @@ namespace VoiceKeys
 
         private bool _listening = true;
         private bool _requireWake = true;
-        private bool _ringEnabled = true;
+        private bool _orbEnabled = true;
         private string _wakeWord = "computer";
         private bool _beep = true;
         private bool _micWarned;
@@ -75,10 +75,10 @@ namespace VoiceKeys
         private int _hudRows = -1;
         private List<CustomAction> _custom = new List<CustomAction>();
         private readonly Control _marshal = new Control();
-        private RingOverlay _ring;
-        private System.Windows.Forms.Timer _ringTimer;
-        private string _ringCaption = "";
-        private DateTime _ringShownAt = DateTime.MinValue;
+        private VoiceOrb _orb;
+        private System.Windows.Forms.Timer _orbTimer;
+        private string _orbCaption = "";
+        private DateTime _orbShownAt = DateTime.MinValue;
 
         [DllImport("user32.dll")]
         private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
@@ -150,24 +150,24 @@ namespace VoiceKeys
             keywordItem.Click += delegate { EditWakeWord(); };
             _menu.Items.Add(Style(keywordItem));
 
-            _ringItem = new ToolStripMenuItem("Voice ring");
-            _ringItem.Checked = true;
-            _ringItem.Click += delegate
+            _orbItem = new ToolStripMenuItem("Voice orb");
+            _orbItem.Checked = true;
+            _orbItem.Click += delegate
             {
-                _ringEnabled = !_ringEnabled;
-                _ringItem.Checked = _ringEnabled;
-                if (!_ringEnabled)
+                _orbEnabled = !_orbEnabled;
+                _orbItem.Checked = _orbEnabled;
+                if (!_orbEnabled)
                 {
                     Ui(delegate
                     {
-                        if (_ring != null)
+                        if (_orb != null)
                         {
-                            _ring.FadeOut();
+                            _orb.FadeOut();
                         }
                     });
                 }
             };
-            _menu.Items.Add(Style(_ringItem));
+            _menu.Items.Add(Style(_orbItem));
 
             ToolStripMenuItem commandsItem = new ToolStripMenuItem("Command panel");
             commandsItem.Click += delegate { ShowHud(); };
@@ -367,13 +367,13 @@ namespace VoiceKeys
 
             if (!_requireWake || HasWakeWord(_lastHeard))
             {
-                RingSequence(_lastHeard);
+                OrbSequence(_lastHeard);
             }
 
             if (e.Result.Confidence < 0.60f)
             {
                 SetTrayText("Heard \"" + e.Result.Text + "\" (unsure)");
-                RingAsync(RingState.Failed, "LOW CONFIDENCE", 1000);
+                OrbAsync(OrbState.Failed, _lastHeard, "LOW CONFIDENCE", 1000);
                 return;
             }
 
@@ -387,10 +387,10 @@ namespace VoiceKeys
                 SetTrayText("Listening");
             }
 
-            if (_ringShownAt != DateTime.MinValue && (DateTime.Now - _ringShownAt).TotalSeconds < 6)
+            if (_orbShownAt != DateTime.MinValue && (DateTime.Now - _orbShownAt).TotalSeconds < 6)
             {
-                _ringShownAt = DateTime.MinValue;
-                RingAsync(RingState.Failed, "NOT RECOGNIZED", 1100);
+                _orbShownAt = DateTime.MinValue;
+                OrbAsync(OrbState.Failed, "", "TRY AGAIN", 1100);
             }
         }
 
@@ -400,7 +400,7 @@ namespace VoiceKeys
             {
                 return;
             }
-            RingAsync(RingState.Listening, "", 0);
+            OrbAsync(OrbState.Listening, "", "SAY A COMMAND", 0);
         }
 
         private void OnSpeechHypothesized(object sender, SpeechHypothesizedEventArgs e)
@@ -419,11 +419,11 @@ namespace VoiceKeys
                 }
                 if (text == _wakeWord)
                 {
-                    RingAsync(RingState.Listening, _wakeWord, 0);
+                    OrbAsync(OrbState.Listening, _wakeWord, "SAY A COMMAND", 0);
                     return;
                 }
             }
-            RingAsync(RingState.Speaking, text, 0);
+            OrbAsync(OrbState.Speaking, text, "", 0);
         }
 
         private bool HasWakeWord(string text)
@@ -435,58 +435,58 @@ namespace VoiceKeys
             return text.ToLowerInvariant().Contains(_wakeWord);
         }
 
-        private void RingAsync(RingState state, string caption, int hold)
+        private void OrbAsync(OrbState state, string heard, string caption, int hold)
         {
-            if (!_ringEnabled)
+            if (!_orbEnabled)
             {
                 return;
             }
 
-            _ringShownAt = DateTime.Now;
+            _orbShownAt = DateTime.Now;
             Ui(delegate
             {
-                if (_ring == null || _ring.IsDisposed)
+                if (_orb == null || _orb.IsDisposed)
                 {
-                    _ring = new RingOverlay();
+                    _orb = new VoiceOrb();
                 }
-                _ring.Show(state, caption, hold);
+                _orb.Present(state, heard, caption, hold);
             });
         }
 
-        private void RingSequence(string caption)
+        private void OrbSequence(string caption)
         {
-            if (!_ringEnabled)
+            if (!_orbEnabled)
             {
                 return;
             }
 
-            _ringShownAt = DateTime.Now;
-            _ringCaption = caption;
+            _orbShownAt = DateTime.Now;
+            _orbCaption = caption;
 
             Ui(delegate
             {
-                if (_ring == null || _ring.IsDisposed)
+                if (_orb == null || _orb.IsDisposed)
                 {
-                    _ring = new RingOverlay();
+                    _orb = new VoiceOrb();
                 }
-                _ring.Show(RingState.Processing, caption, 0);
+                _orb.Present(OrbState.Processing, caption, "", 0);
 
-                if (_ringTimer == null)
+                if (_orbTimer == null)
                 {
-                    _ringTimer = new System.Windows.Forms.Timer();
-                    _ringTimer.Tick += delegate
+                    _orbTimer = new System.Windows.Forms.Timer();
+                    _orbTimer.Tick += delegate
                     {
-                        _ringTimer.Stop();
-                        if (_ring != null && !_ring.IsDisposed)
+                        _orbTimer.Stop();
+                        if (_orb != null && !_orb.IsDisposed)
                         {
-                            _ring.Show(RingState.Done, _ringCaption, 1000);
+                            _orb.Present(OrbState.Done, _orbCaption, "COMMAND SENT", 1000);
                         }
-                        _ringShownAt = DateTime.MinValue;
+                        _orbShownAt = DateTime.MinValue;
                     };
                 }
-                _ringTimer.Stop();
-                _ringTimer.Interval = 420;
-                _ringTimer.Start();
+                _orbTimer.Stop();
+                _orbTimer.Interval = 420;
+                _orbTimer.Start();
             });
         }
 
@@ -966,15 +966,15 @@ namespace VoiceKeys
                     _hud.Dispose();
                 }
 
-                if (_ringTimer != null)
+                if (_orbTimer != null)
                 {
-                    _ringTimer.Stop();
-                    _ringTimer.Dispose();
+                    _orbTimer.Stop();
+                    _orbTimer.Dispose();
                 }
 
-                if (_ring != null && !_ring.IsDisposed)
+                if (_orb != null && !_orb.IsDisposed)
                 {
-                    _ring.Dispose();
+                    _orb.Dispose();
                 }
 
                 _marshal.Dispose();

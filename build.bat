@@ -12,7 +12,7 @@ if not exist "%CSC%" (
 
 "%CSC%" /nologo /target:winexe /optimize+ /out:VoiceKeys.exe /win32icon:app.ico ^
   /r:System.dll /r:System.Core.dll /r:System.Drawing.dll ^
-  /r:System.Windows.Forms.dll /r:System.Speech.dll Program.cs Ui.cs Actions.cs VoiceRing.cs
+  /r:System.Windows.Forms.dll /r:System.Speech.dll Program.cs Ui.cs Actions.cs VoiceOrb.cs
 
 if errorlevel 1 (
   echo Build failed.

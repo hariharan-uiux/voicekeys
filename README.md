@@ -2,7 +2,7 @@
 
 <img src="icon-256.png" width="72" alt="VoiceKeys icon">
 
-A 44 KB Windows tray app that listens for a few spoken commands and sends the
+An 80 KB Windows tray app that listens for a few spoken commands and sends the
 media keys for you. No cloud, no Python, no Electron, no model download.
 
 Built on the speech engine that already ships with Windows (.NET Framework
@@ -44,7 +44,7 @@ playing: Spotify, YouTube in a browser, VLC, Media Player.
 - **Require "computer"** - on by default. Turn it off to say bare commands like
   "next". Leaving it on prevents the TV or a conversation from skipping songs.
 - **Set wake word...** - change the phrase (default `computer`).
-- **Voice ring** - show or hide the ring tile.
+- **Voice orb** - show or hide the animated voice orb.
 - **Beep on command** - a short tone when a command is accepted.
 - **Start with Windows** - adds the app to your user startup (no admin needed).
 - **Command panel** - the dark command HUD shown below, with live status.
@@ -81,27 +81,33 @@ monospace labels, flat hover.
 Nothing is fetched at runtime. The panel only reads state the app already keeps
 in memory.
 
-## Voice ring
+## Voice orb
 
-A small always-on-top tile in the bottom-right corner shows what the app is
-doing with your voice. It has no chrome to click: four states, one hairline
-ring, one colour rule.
+A Siri-style globe of colour floats in the bottom-right corner the moment it
+hears the wake word, so you can see it listening without looking for a window.
+There is no tile, frame or border: the window behind it is fully transparent and
+painted per pixel through `UpdateLayeredWindow`, so only the globe and two lines
+of text ever appear. It is click-through and never takes focus.
 
-| State | Colour | When |
+| State | Globe | Caption |
 | :--- | :--- | :--- |
-| LISTENING | emerald | wake word heard, waiting for the command |
-| SPEAKING | emerald, thicker | microphone level is above the noise floor |
-| PROCESSING | amber | a command was recognised, the key is being sent |
-| COMMAND SENT | emerald, full ring | done, fades after a second |
-| NOT RECOGNIZED | rose | heard speech that matched no command |
+| LISTENING | emerald / cyan / indigo, breathing | SAY A COMMAND |
+| SPEAKING | emerald / cyan, swelling with your voice | - |
+| PROCESSING | amber / ember, spinning while the key is sent | the command it heard |
+| COMMAND SENT | luminous mint | COMMAND SENT |
+| NOT RECOGNIZED | rose | TRY AGAIN |
 
-The ring is driven by the microphone itself: `winmm` waveIn captures 100 ms
-blocks, root-mean-square gives the level, and the arc length, thickness and
-inner pulse follow it. Capture only runs while the tile is visible. If the
-device cannot be opened, the ring keeps animating without the bounce and no
-error is shown. Turn it off with **Voice ring** in the tray menu.
+The globe is a 112 x 112 field of four drifting colour wells warped by a slow
+sine field, resampled to a 208 px globe with a soft halo; each pixel carries its
+own alpha, so the edge stays soft against any wallpaper. It swells with the
+microphone itself: `winmm` waveIn captures 100 ms blocks and the root-mean-square
+level drives the amplitude, the swirl speed and the saturation. Capture only
+runs while the orb is on screen. If the device cannot be opened, the orb keeps
+animating on its own envelope and no error is shown. The text is drawn with a
+1 px dark outline so it stays readable on a light desktop too. Turn it off with
+**Voice orb** in the tray menu.
 
-<img src="docs/voicekeys-ring.png" alt="Voice ring states and wake word editor" width="820">
+<img src="docs/voicekeys-orb.png" alt="Voice orb states and the wake word editor" width="820">
 
 ## Wake word
 
@@ -174,7 +180,7 @@ Output: `bin\Release\net48\VoiceKeys.exe`.
 
 | Approach | Download | RAM | Offline |
 |---|---|---|---|
-| **VoiceKeys (this)** | **44 KB** | ~25-40 MB | yes |
+| **VoiceKeys (this)** | **80 KB** | ~25-40 MB | yes |
 | Python + Vosk small model | ~60 MB + 40 MB model | ~120 MB | yes |
 | Electron + Whisper | 150 MB+ | 300 MB+ | yes |
 | Cloud speech API | small | small | no |
@@ -196,13 +202,13 @@ The app has no network code at all.
 
 ## Files
 
-- `VoiceKeys.exe` - the app (44 KB).
+- `VoiceKeys.exe` - the app (80 KB).
 - `Program.cs` - tray app, speech engine, commands, C# 5 compatible.
 - `Ui.cs` - Monolith Technical Grid theme, command panel and tray menu renderer.
 - `Actions.cs` - reads `commands.txt` and runs url / app / key / media actions.
-- `VoiceRing.cs` - ring tile, microphone level capture and wake word editor.
+- `VoiceOrb.cs` - voice orb, microphone level capture and wake word editor.
 - `commands.txt` - your own phrases, with a few examples.
 - `VoiceKeys.csproj` - SDK-style project targeting .NET Framework 4.8.
 - `app.ico` - tray/exe icon.
 - `build.bat` - one-command build with the built-in Windows compiler.
-- `docs/` - reference screenshots of the panel and tray menu.
+- `docs/` - reference screenshots of the panel, tray menu and orb.

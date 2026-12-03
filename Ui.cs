@@ -101,7 +101,7 @@ namespace VoiceKeys
                     new Rectangle(18, 9, 260, 20), TextFormatFlags.Left);
                 Theme.Draw(g, "VOICE  >  MEDIA KEYS  //  LOCAL", tag, Theme.Faint,
                     new Rectangle(19, 29, 320, 12), TextFormatFlags.Left);
-                Theme.Draw(g, "v1.1", ver, Theme.Dim,
+                Theme.Draw(g, "v1.2", ver, Theme.Dim,
                     new Rectangle(Width - 200, 0, 108, Height),
                     TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
             }
