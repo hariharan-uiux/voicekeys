@@ -62,6 +62,8 @@ namespace VoiceKeys
 
         private bool _listening = true;
         private bool _requireWake = true;
+        private bool _awake;
+        private DateTime _awakeUntil = DateTime.MinValue;
         private bool _orbEnabled = true;
         private string _wakeWord = "computer";
         private bool _beep = true;
@@ -220,13 +222,14 @@ namespace VoiceKeys
                 _recognizer = PickRecognizer(installed);
                 _engine = new SpeechRecognitionEngine(_recognizer);
                 _engine.SetInputToDefaultAudioDevice();
-                _engine.LoadGrammar(BuildGrammar());
+                LoadGrammars();
 
                 _engine.SpeechRecognized += OnSpeechRecognized;
                 _engine.SpeechDetected += OnSpeechDetected;
                 _engine.SpeechHypothesized += OnSpeechHypothesized;
                 _engine.SpeechRecognitionRejected += OnSpeechRejected;
                 _engine.RecognizeCompleted += OnRecognizeCompleted;
+                _engine.AudioLevelUpdated += OnAudioLevelUpdated;
 
                 _engine.RecognizeAsync(RecognizeMode.Multiple);
                 _micWarned = false;
@@ -290,7 +293,7 @@ namespace VoiceKeys
             return best != null ? best : installed[0];
         }
 
-        private Grammar BuildGrammar()
+        private Choices BuildCommandsChoice()
         {
             Choices commands = new Choices();
 
@@ -314,17 +317,54 @@ namespace VoiceKeys
                 }
             }
 
-            GrammarBuilder builder = new GrammarBuilder();
-            builder.Culture = _recognizer.Culture;
+            return commands;
+        }
+
+        private static GrammarBuilder PhraseBuilder(string phrase)
+        {
+            GrammarBuilder gb = new GrammarBuilder();
+            string[] words = (phrase ?? "").Trim().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (string w in words)
+            {
+                gb.Append(w);
+            }
+            return gb;
+        }
+
+        private void LoadGrammars()
+        {
+            Choices commands = BuildCommandsChoice();
+
             if (_requireWake)
             {
-                builder.Append(_wakeWord);
-            }
-            builder.Append(commands);
+                // 1. Standalone Wake Word Grammar (e.g. "computer", "hey computer")
+                Choices wakeChoices = new Choices();
+                wakeChoices.Add(new SemanticResultValue(PhraseBuilder(_wakeWord), "wake:trigger"));
+                wakeChoices.Add(new SemanticResultValue(PhraseBuilder("hey " + _wakeWord), "wake:trigger"));
+                wakeChoices.Add(new SemanticResultValue(PhraseBuilder("ok " + _wakeWord), "wake:trigger"));
 
-            Grammar grammar = new Grammar(builder);
-            grammar.Name = "media commands";
-            return grammar;
+                GrammarBuilder wakeBuilder = new GrammarBuilder(wakeChoices);
+                wakeBuilder.Culture = _recognizer.Culture;
+                Grammar wakeGrammar = new Grammar(wakeBuilder);
+                wakeGrammar.Name = "wake";
+                _engine.LoadGrammar(wakeGrammar);
+
+                // 2. One-shot combined grammar ("computer next", "hey computer open youtube")
+                GrammarBuilder oneShotBuilder = new GrammarBuilder();
+                oneShotBuilder.Culture = _recognizer.Culture;
+                oneShotBuilder.Append(wakeChoices);
+                oneShotBuilder.Append(commands);
+                Grammar oneShotGrammar = new Grammar(oneShotBuilder);
+                oneShotGrammar.Name = "oneshot";
+                _engine.LoadGrammar(oneShotGrammar);
+            }
+
+            // 3. Command Grammar (matches commands directly when awake or when requireWake is false)
+            GrammarBuilder cmdBuilder = new GrammarBuilder(commands);
+            cmdBuilder.Culture = _recognizer.Culture;
+            Grammar cmdGrammar = new Grammar(cmdBuilder);
+            cmdGrammar.Name = "commands";
+            _engine.LoadGrammar(cmdGrammar);
         }
 
         private static void Add(Choices choices, string value, params string[] phrases)
@@ -345,12 +385,20 @@ namespace VoiceKeys
             try
             {
                 _engine.UnloadAllGrammars();
-                _engine.LoadGrammar(BuildGrammar());
+                LoadGrammars();
             }
             catch (Exception ex)
             {
                 SetTrayText("Grammar error");
                 _tray.ShowBalloonTip(5000, "VoiceKeys", ex.Message, ToolTipIcon.Error);
+            }
+        }
+
+        private void OnAudioLevelUpdated(object sender, AudioLevelUpdatedEventArgs e)
+        {
+            if (_orb != null && !_orb.IsDisposed)
+            {
+                _orb.SetMicLevel(e.AudioLevel / 100f);
             }
         }
 
@@ -361,46 +409,69 @@ namespace VoiceKeys
                 return;
             }
 
-            string command = Convert.ToString(e.Result.Semantics.Value);
+            string val = Convert.ToString(e.Result.Semantics.Value);
             _lastHeard = e.Result.Text;
             _lastConfidence = (int)Math.Round(e.Result.Confidence * 100);
 
-            if (!_requireWake || HasWakeWord(_lastHeard))
-            {
-                OrbSequence(_lastHeard);
-            }
-
-            if (e.Result.Confidence < 0.60f)
+            // Filter out low confidence noise
+            if (e.Result.Confidence < 0.35f)
             {
                 SetTrayText("Heard \"" + e.Result.Text + "\" (unsure)");
-                OrbAsync(OrbState.Failed, _lastHeard, "LOW CONFIDENCE", 1000);
                 return;
             }
 
-            Execute(command);
+            // Case 1: Standalone Wake Word detected ("computer", "hey computer")
+            if (val == "wake:trigger")
+            {
+                _awake = true;
+                _awakeUntil = DateTime.Now.AddSeconds(8);
+                SetTrayText("Listening for command...");
+                if (_beep)
+                {
+                    try { System.Media.SystemSounds.Asterisk.Play(); } catch { }
+                }
+                OrbAsync(OrbState.Listening, _wakeWord, "SAY A COMMAND", 0);
+                return;
+            }
+
+            // Case 2: A command was recognized
+            bool allowed = !_requireWake || _awake || HasWakeWord(_lastHeard);
+            if (!allowed)
+            {
+                // Wake word required, but not awake and no wake word spoken. Ignore false triggers.
+                return;
+            }
+
+            _awake = false;
+            _awakeUntil = DateTime.MinValue;
+
+            OrbSequence(_lastHeard);
+            Execute(val);
         }
 
         private void OnSpeechRejected(object sender, SpeechRecognitionRejectedEventArgs e)
         {
             if (_engine != null && _listening)
             {
-                SetTrayText("Listening");
+                SetTrayText(_awake ? "Listening for command..." : "Listening");
             }
 
-            if (_orbShownAt != DateTime.MinValue && (DateTime.Now - _orbShownAt).TotalSeconds < 6)
+            if (_awake && DateTime.Now < _awakeUntil)
             {
-                _orbShownAt = DateTime.MinValue;
-                OrbAsync(OrbState.Failed, "", "TRY AGAIN", 1100);
+                OrbAsync(OrbState.Failed, "", "NOT RECOGNIZED", 1100);
             }
         }
 
         private void OnSpeechDetected(object sender, SpeechDetectedEventArgs e)
         {
-            if (!_listening || _requireWake)
+            if (!_listening)
             {
                 return;
             }
-            OrbAsync(OrbState.Listening, "", "SAY A COMMAND", 0);
+            if (!_requireWake || _awake)
+            {
+                OrbAsync(OrbState.Speaking, "", "LISTENING...", 0);
+            }
         }
 
         private void OnSpeechHypothesized(object sender, SpeechHypothesizedEventArgs e)
@@ -411,19 +482,14 @@ namespace VoiceKeys
             }
 
             string text = (e.Result.Text ?? "").ToLowerInvariant().Trim();
-            if (_requireWake)
+            if (_awake && DateTime.Now < _awakeUntil)
             {
-                if (!HasWakeWord(text))
-                {
-                    return;
-                }
-                if (text == _wakeWord)
-                {
-                    OrbAsync(OrbState.Listening, _wakeWord, "SAY A COMMAND", 0);
-                    return;
-                }
+                OrbAsync(OrbState.Speaking, text, "LISTENING...", 0);
             }
-            OrbAsync(OrbState.Speaking, text, "", 0);
+            else if (HasWakeWord(text))
+            {
+                OrbAsync(OrbState.Listening, _wakeWord, "SAY A COMMAND", 0);
+            }
         }
 
         private bool HasWakeWord(string text)
