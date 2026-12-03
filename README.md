@@ -42,7 +42,7 @@ playing: Spotify, YouTube in a browser, VLC, Media Player.
   "next". Leaving it on prevents the TV or a conversation from skipping songs.
 - **Beep on command** - a short tone when a command is accepted.
 - **Start with Windows** - adds the app to your user startup (no admin needed).
-- **Commands...** - the list above.
+- **Command panel** - the dark command HUD shown below, with live status.
 - **Exit**.
 
 ## If it does not hear you
@@ -57,6 +57,24 @@ playing: Spotify, YouTube in a browser, VLC, Media Player.
    actually use, and set it as default.
 4. Speak one command at a time, at normal speed, within about a metre of the
    mic. A headset mic is much more reliable than a laptop mic in a noisy room.
+
+## Command panel
+
+The tray menu opens one small borderless window, drawn in the same dark
+technical grid as our other desktop apps: 1px hairlines, zero radius,
+monospace telemetry. It lists every phrase, its aliases and the media key it
+sends, and shows live state for the microphone, the wake-word gate, the loaded
+speech engine and the last phrase heard with its confidence.
+
+<img src="docs/voicekeys-command-panel.png" alt="VoiceKeys command panel" width="780">
+
+The tray menu itself uses the same tokens: dark surface, emerald check squares,
+monospace labels, flat hover.
+
+<img src="docs/voicekeys-tray-menu.png" alt="VoiceKeys tray menu" width="248">
+
+Nothing is fetched at runtime. The panel only reads state the app already keeps
+in memory.
 
 ## Rebuild from source
 
@@ -102,7 +120,9 @@ The app has no network code at all.
 ## Files
 
 - `VoiceKeys.exe` - the app (44 KB).
-- `Program.cs` - full source, C# 5 compatible.
+- `Program.cs` - tray app, speech engine, commands, C# 5 compatible.
+- `Ui.cs` - Monolith Technical Grid theme, command panel and tray menu renderer.
 - `VoiceKeys.csproj` - SDK-style project targeting .NET Framework 4.8.
 - `app.ico` - tray/exe icon.
 - `build.bat` - one-command build with the built-in Windows compiler.
+- `docs/` - reference screenshots of the panel and tray menu.

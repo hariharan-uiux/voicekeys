@@ -64,6 +64,10 @@ namespace VoiceKeys
         private bool _micWarned;
         private bool _disposed;
         private string _last = "Starting";
+        private string _engineLabel = "Starting";
+        private string _lastHeard = "";
+        private int _lastConfidence;
+        private HudForm _hud;
 
         [DllImport("user32.dll")]
         private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
@@ -79,11 +83,20 @@ namespace VoiceKeys
             _tray.Visible = true;
 
             _menu = new ContextMenuStrip();
+            _menu.Renderer = new MonolithMenuRenderer();
+            _menu.Font = Theme.Mono(9f, FontStyle.Regular);
+            _menu.BackColor = Theme.Bg;
+            _menu.ForeColor = Theme.Muted;
+            _menu.ShowImageMargin = false;
+            _menu.ShowCheckMargin = true;
+            _menu.DropShadowEnabled = false;
+            _menu.Padding = new Padding(0, 4, 0, 4);
+            _menu.MinimumSize = new Size(248, 0);
 
             _listenItem = new ToolStripMenuItem("Listening");
             _listenItem.Checked = true;
             _listenItem.Click += delegate { SetListening(!_listening); };
-            _menu.Items.Add(_listenItem);
+            _menu.Items.Add(Style(_listenItem));
 
             _wakeItem = new ToolStripMenuItem("Require \"computer\"");
             _wakeItem.Checked = true;
@@ -94,7 +107,7 @@ namespace VoiceKeys
                 RebuildGrammar();
                 SetTrayText(_requireWake ? "Wake word on" : "Wake word off");
             };
-            _menu.Items.Add(_wakeItem);
+            _menu.Items.Add(Style(_wakeItem));
 
             _beepItem = new ToolStripMenuItem("Beep on command");
             _beepItem.Checked = true;
@@ -103,7 +116,7 @@ namespace VoiceKeys
                 _beep = !_beep;
                 _beepItem.Checked = _beep;
             };
-            _menu.Items.Add(_beepItem);
+            _menu.Items.Add(Style(_beepItem));
 
             _menu.Items.Add(new ToolStripSeparator());
 
@@ -117,11 +130,11 @@ namespace VoiceKeys
                     _startupItem.Checked = wanted;
                 }
             };
-            _menu.Items.Add(_startupItem);
+            _menu.Items.Add(Style(_startupItem));
 
-            ToolStripMenuItem commandsItem = new ToolStripMenuItem("Commands...");
-            commandsItem.Click += delegate { ShowCommands(); };
-            _menu.Items.Add(commandsItem);
+            ToolStripMenuItem commandsItem = new ToolStripMenuItem("Command panel");
+            commandsItem.Click += delegate { ShowHud(); };
+            _menu.Items.Add(Style(commandsItem));
 
             _menu.Items.Add(new ToolStripSeparator());
 
@@ -131,7 +144,7 @@ namespace VoiceKeys
                 Dispose();
                 ExitThread();
             };
-            _menu.Items.Add(exitItem);
+            _menu.Items.Add(Style(exitItem));
 
             _tray.ContextMenuStrip = _menu;
             _tray.DoubleClick += delegate { SetListening(!_listening); };
@@ -148,6 +161,7 @@ namespace VoiceKeys
                 ReadOnlyCollection<RecognizerInfo> installed = SpeechRecognitionEngine.InstalledRecognizers();
                 if (installed == null || installed.Count == 0)
                 {
+                    _engineLabel = "NO RECOGNIZER";
                     SetTrayText("No speech recognizer");
                     _tray.ShowBalloonTip(8000, "VoiceKeys",
                         "Windows has no speech recognizer installed. Open Settings > Time & Language > Speech and add your language, then restart VoiceKeys.",
@@ -167,6 +181,7 @@ namespace VoiceKeys
 
                 _engine.RecognizeAsync(RecognizeMode.Multiple);
                 _micWarned = false;
+                _engineLabel = "SAPI " + _recognizer.Culture.Name.ToUpperInvariant();
 
                 SetTrayText("Listening");
 
@@ -188,6 +203,7 @@ namespace VoiceKeys
             }
             catch (Exception ex)
             {
+                _engineLabel = "NO MIC INPUT";
                 SetTrayText("Mic unavailable");
                 if (!_micWarned)
                 {
@@ -284,6 +300,8 @@ namespace VoiceKeys
             }
 
             string command = Convert.ToString(e.Result.Semantics.Value);
+            _lastHeard = e.Result.Text;
+            _lastConfidence = (int)Math.Round(e.Result.Confidence * 100);
 
             if (e.Result.Confidence < 0.60f)
             {
@@ -481,22 +499,42 @@ namespace VoiceKeys
             _tray.Text = value;
         }
 
-        private void ShowCommands()
+        private void ShowHud()
         {
-            string prefix = _requireWake ? "\"computer\" + " : "";
-            MessageBox.Show(
-                "Say " + prefix + "one of:\n\n" +
-                "  play / pause / resume\n" +
-                "  next / skip\n" +
-                "  previous\n" +
-                "  stop music\n" +
-                "  volume up / louder\n" +
-                "  volume down / quieter\n" +
-                "  mute / unmute\n\n" +
-                "The commands control whatever is playing: Spotify, YouTube, VLC, Media Player.",
-                "VoiceKeys commands",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
+            if (_hud != null && !_hud.IsDisposed)
+            {
+                if (_hud.WindowState == FormWindowState.Minimized)
+                {
+                    _hud.WindowState = FormWindowState.Normal;
+                }
+                _hud.Activate();
+                _hud.RefreshState();
+                return;
+            }
+
+            _hud = new HudForm(GetHudState, delegate { SetListening(!_listening); });
+            _hud.FormClosed += delegate { _hud = null; };
+            _hud.Show();
+            _hud.Activate();
+        }
+
+        private HudState GetHudState()
+        {
+            HudState state = new HudState();
+            state.Listening = _listening;
+            state.RequireWake = _requireWake;
+            state.EngineReady = _engine != null;
+            state.Engine = _engineLabel;
+            state.LastHeard = _lastHeard;
+            state.Confidence = _lastConfidence;
+            return state;
+        }
+
+        private static ToolStripMenuItem Style(ToolStripMenuItem item)
+        {
+            item.Padding = new Padding(4, 3, 14, 3);
+            item.ForeColor = Theme.Muted;
+            return item;
         }
 
         private static bool IsStartupEnabled()
@@ -613,6 +651,11 @@ namespace VoiceKeys
                 if (_menu != null)
                 {
                     _menu.Dispose();
+                }
+
+                if (_hud != null && !_hud.IsDisposed)
+                {
+                    _hud.Dispose();
                 }
             }
 
