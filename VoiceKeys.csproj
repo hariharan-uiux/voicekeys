@@ -20,6 +20,7 @@
     <Compile Include="Program.cs" />
     <Compile Include="Ui.cs" />
     <Compile Include="Actions.cs" />
+    <Compile Include="VoiceRing.cs" />
     <Reference Include="System" />
     <Reference Include="System.Core" />
     <Reference Include="System.Drawing" />

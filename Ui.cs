@@ -73,6 +73,7 @@ namespace VoiceKeys
         public bool RequireWake;
         public bool EngineReady;
         public string Engine;
+        public string WakeWord;
         public string LastHeard;
         public int Confidence;
     }
@@ -254,9 +255,9 @@ namespace VoiceKeys
             }
         }
 
-        public void SetPrefix(bool requireWake)
+        public void SetPrefix(bool requireWake, string wakeWord)
         {
-            string next = requireWake ? "PREFIX  computer +" : "PREFIX  none";
+            string next = requireWake ? "PREFIX  " + wakeWord + " +" : "PREFIX  none";
             if (next != _prefix)
             {
                 _prefix = next;
@@ -529,7 +530,7 @@ namespace VoiceKeys
                 _engine.Set(s.Engine, Theme.Muted, false);
             }
 
-            _wake.Set(s.RequireWake ? "COMPUTER +" : "ANY PHRASE",
+            _wake.Set(s.RequireWake ? s.WakeWord.ToUpperInvariant() + " +" : "ANY PHRASE",
                 s.RequireWake ? Theme.Fore : Theme.Amber, false);
 
             string heard = "\u2014";
@@ -544,7 +545,7 @@ namespace VoiceKeys
             _engine.SetSub(s.EngineReady ? "GRAMMAR 07  " + (s.RequireWake ? "GATED" : "BARE") : "RESTARTING");
             _heard.SetSub(s.LastHeard.Length > 0 ? "CONF " + s.Confidence + "%" : "NO UTTERANCE");
 
-            _section.SetPrefix(s.RequireWake);
+            _section.SetPrefix(s.RequireWake, s.WakeWord);
             _pause.Text = s.Listening ? "PAUSE" : "RESUME";
             _pause.ForeColor = s.Listening ? Theme.Muted : Theme.Fore;
         }

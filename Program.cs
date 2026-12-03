@@ -35,6 +35,7 @@ namespace VoiceKeys
     {
         private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string RunName = "VoiceKeys";
+        private const string SettingKey = @"Software\VoiceKeys";
 
         private const byte VkMediaNext = 0xB0;
         private const byte VkMediaPrev = 0xB1;
@@ -53,6 +54,7 @@ namespace VoiceKeys
         private readonly ToolStripMenuItem _wakeItem;
         private readonly ToolStripMenuItem _beepItem;
         private readonly ToolStripMenuItem _startupItem;
+        private readonly ToolStripMenuItem _ringItem;
 
         private SpeechRecognitionEngine _engine;
         private RecognizerInfo _recognizer;
@@ -60,6 +62,8 @@ namespace VoiceKeys
 
         private bool _listening = true;
         private bool _requireWake = true;
+        private bool _ringEnabled = true;
+        private string _wakeWord = "computer";
         private bool _beep = true;
         private bool _micWarned;
         private bool _disposed;
@@ -70,6 +74,11 @@ namespace VoiceKeys
         private HudForm _hud;
         private int _hudRows = -1;
         private List<CustomAction> _custom = new List<CustomAction>();
+        private readonly Control _marshal = new Control();
+        private RingOverlay _ring;
+        private System.Windows.Forms.Timer _ringTimer;
+        private string _ringCaption = "";
+        private DateTime _ringShownAt = DateTime.MinValue;
 
         [DllImport("user32.dll")]
         private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
@@ -79,6 +88,9 @@ namespace VoiceKeys
 
         public TrayApp()
         {
+            IntPtr unused = _marshal.Handle;
+            LoadWakeWord();
+
             _tray = new NotifyIcon();
             _tray.Icon = CreateIcon();
             SetTrayText("Starting");
@@ -100,7 +112,7 @@ namespace VoiceKeys
             _listenItem.Click += delegate { SetListening(!_listening); };
             _menu.Items.Add(Style(_listenItem));
 
-            _wakeItem = new ToolStripMenuItem("Require \"computer\"");
+            _wakeItem = new ToolStripMenuItem("Require \"" + _wakeWord + "\"");
             _wakeItem.Checked = true;
             _wakeItem.Click += delegate
             {
@@ -133,6 +145,29 @@ namespace VoiceKeys
                 }
             };
             _menu.Items.Add(Style(_startupItem));
+
+            ToolStripMenuItem keywordItem = new ToolStripMenuItem("Set wake word...");
+            keywordItem.Click += delegate { EditWakeWord(); };
+            _menu.Items.Add(Style(keywordItem));
+
+            _ringItem = new ToolStripMenuItem("Voice ring");
+            _ringItem.Checked = true;
+            _ringItem.Click += delegate
+            {
+                _ringEnabled = !_ringEnabled;
+                _ringItem.Checked = _ringEnabled;
+                if (!_ringEnabled)
+                {
+                    Ui(delegate
+                    {
+                        if (_ring != null)
+                        {
+                            _ring.FadeOut();
+                        }
+                    });
+                }
+            };
+            _menu.Items.Add(Style(_ringItem));
 
             ToolStripMenuItem commandsItem = new ToolStripMenuItem("Command panel");
             commandsItem.Click += delegate { ShowHud(); };
@@ -188,12 +223,15 @@ namespace VoiceKeys
                 _engine.LoadGrammar(BuildGrammar());
 
                 _engine.SpeechRecognized += OnSpeechRecognized;
+                _engine.SpeechDetected += OnSpeechDetected;
+                _engine.SpeechHypothesized += OnSpeechHypothesized;
                 _engine.SpeechRecognitionRejected += OnSpeechRejected;
                 _engine.RecognizeCompleted += OnRecognizeCompleted;
 
                 _engine.RecognizeAsync(RecognizeMode.Multiple);
                 _micWarned = false;
                 _engineLabel = "SAPI " + _recognizer.Culture.Name.ToUpperInvariant();
+                _wakeItem.Text = "Require \"" + _wakeWord + "\"";
 
                 SetTrayText("Listening");
 
@@ -208,7 +246,7 @@ namespace VoiceKeys
                 {
                     _tray.ShowBalloonTip(4000, "VoiceKeys is listening",
                         _requireWake
-                            ? "Say \"computer next\" or \"computer pause\"."
+                            ? "Say \"" + _wakeWord + " next\" or \"" + _wakeWord + " pause\"."
                             : "Say \"next\" or \"pause\".",
                         ToolTipIcon.Info);
                 }
@@ -280,7 +318,7 @@ namespace VoiceKeys
             builder.Culture = _recognizer.Culture;
             if (_requireWake)
             {
-                builder.Append("computer");
+                builder.Append(_wakeWord);
             }
             builder.Append(commands);
 
@@ -327,9 +365,15 @@ namespace VoiceKeys
             _lastHeard = e.Result.Text;
             _lastConfidence = (int)Math.Round(e.Result.Confidence * 100);
 
+            if (!_requireWake || HasWakeWord(_lastHeard))
+            {
+                RingSequence(_lastHeard);
+            }
+
             if (e.Result.Confidence < 0.60f)
             {
                 SetTrayText("Heard \"" + e.Result.Text + "\" (unsure)");
+                RingAsync(RingState.Failed, "LOW CONFIDENCE", 1000);
                 return;
             }
 
@@ -342,6 +386,173 @@ namespace VoiceKeys
             {
                 SetTrayText("Listening");
             }
+
+            if (_ringShownAt != DateTime.MinValue && (DateTime.Now - _ringShownAt).TotalSeconds < 6)
+            {
+                _ringShownAt = DateTime.MinValue;
+                RingAsync(RingState.Failed, "NOT RECOGNIZED", 1100);
+            }
+        }
+
+        private void OnSpeechDetected(object sender, SpeechDetectedEventArgs e)
+        {
+            if (!_listening || _requireWake)
+            {
+                return;
+            }
+            RingAsync(RingState.Listening, "", 0);
+        }
+
+        private void OnSpeechHypothesized(object sender, SpeechHypothesizedEventArgs e)
+        {
+            if (!_listening || e.Result == null)
+            {
+                return;
+            }
+
+            string text = (e.Result.Text ?? "").ToLowerInvariant().Trim();
+            if (_requireWake)
+            {
+                if (!HasWakeWord(text))
+                {
+                    return;
+                }
+                if (text == _wakeWord)
+                {
+                    RingAsync(RingState.Listening, _wakeWord, 0);
+                    return;
+                }
+            }
+            RingAsync(RingState.Speaking, text, 0);
+        }
+
+        private bool HasWakeWord(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                return false;
+            }
+            return text.ToLowerInvariant().Contains(_wakeWord);
+        }
+
+        private void RingAsync(RingState state, string caption, int hold)
+        {
+            if (!_ringEnabled)
+            {
+                return;
+            }
+
+            _ringShownAt = DateTime.Now;
+            Ui(delegate
+            {
+                if (_ring == null || _ring.IsDisposed)
+                {
+                    _ring = new RingOverlay();
+                }
+                _ring.Show(state, caption, hold);
+            });
+        }
+
+        private void RingSequence(string caption)
+        {
+            if (!_ringEnabled)
+            {
+                return;
+            }
+
+            _ringShownAt = DateTime.Now;
+            _ringCaption = caption;
+
+            Ui(delegate
+            {
+                if (_ring == null || _ring.IsDisposed)
+                {
+                    _ring = new RingOverlay();
+                }
+                _ring.Show(RingState.Processing, caption, 0);
+
+                if (_ringTimer == null)
+                {
+                    _ringTimer = new System.Windows.Forms.Timer();
+                    _ringTimer.Tick += delegate
+                    {
+                        _ringTimer.Stop();
+                        if (_ring != null && !_ring.IsDisposed)
+                        {
+                            _ring.Show(RingState.Done, _ringCaption, 1000);
+                        }
+                        _ringShownAt = DateTime.MinValue;
+                    };
+                }
+                _ringTimer.Stop();
+                _ringTimer.Interval = 420;
+                _ringTimer.Start();
+            });
+        }
+
+        private void Ui(Action action)
+        {
+            if (_marshal.InvokeRequired)
+            {
+                _marshal.BeginInvoke(action);
+                return;
+            }
+            action();
+        }
+
+        private void EditWakeWord()
+        {
+            using (KeywordForm dialog = new KeywordForm(_wakeWord))
+            {
+                if (dialog.ShowDialog() == DialogResult.OK && dialog.Value != _wakeWord)
+                {
+                    SaveWakeWord(dialog.Value);
+                }
+            }
+        }
+
+        private void LoadWakeWord()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(SettingKey, false))
+                {
+                    if (key == null)
+                    {
+                        return;
+                    }
+                    string value = key.GetValue("WakeWord") as string;
+                    if (!string.IsNullOrEmpty(value))
+                    {
+                        _wakeWord = value;
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private void SaveWakeWord(string word)
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(SettingKey))
+                {
+                    key.SetValue("WakeWord", word);
+                }
+            }
+            catch (Exception ex)
+            {
+                _tray.ShowBalloonTip(6000, "VoiceKeys",
+                    "Could not save the wake word.\n\n" + ex.Message, ToolTipIcon.Warning);
+                return;
+            }
+
+            _wakeWord = word;
+            _wakeItem.Text = "Require \"" + word + "\"";
+            RebuildGrammar();
+            SetTrayText("Wake word: " + word);
         }
 
         private void OnRecognizeCompleted(object sender, RecognizeCompletedEventArgs e)
@@ -621,6 +832,7 @@ namespace VoiceKeys
             state.RequireWake = _requireWake;
             state.EngineReady = _engine != null;
             state.Engine = _engineLabel;
+            state.WakeWord = _wakeWord;
             state.LastHeard = _lastHeard;
             state.Confidence = _lastConfidence;
             return state;
@@ -753,6 +965,19 @@ namespace VoiceKeys
                 {
                     _hud.Dispose();
                 }
+
+                if (_ringTimer != null)
+                {
+                    _ringTimer.Stop();
+                    _ringTimer.Dispose();
+                }
+
+                if (_ring != null && !_ring.IsDisposed)
+                {
+                    _ring.Dispose();
+                }
+
+                _marshal.Dispose();
             }
 
             base.Dispose(disposing);

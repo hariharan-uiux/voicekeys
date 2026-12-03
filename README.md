@@ -43,6 +43,8 @@ playing: Spotify, YouTube in a browser, VLC, Media Player.
 - **Listening** - pause or resume listening (double-click the icon does the same).
 - **Require "computer"** - on by default. Turn it off to say bare commands like
   "next". Leaving it on prevents the TV or a conversation from skipping songs.
+- **Set wake word...** - change the phrase (default `computer`).
+- **Voice ring** - show or hide the ring tile.
 - **Beep on command** - a short tone when a command is accepted.
 - **Start with Windows** - adds the app to your user startup (no admin needed).
 - **Command panel** - the dark command HUD shown below, with live status.
@@ -78,6 +80,39 @@ monospace labels, flat hover.
 
 Nothing is fetched at runtime. The panel only reads state the app already keeps
 in memory.
+
+## Voice ring
+
+A small always-on-top tile in the bottom-right corner shows what the app is
+doing with your voice. It has no chrome to click: four states, one hairline
+ring, one colour rule.
+
+| State | Colour | When |
+| :--- | :--- | :--- |
+| LISTENING | emerald | wake word heard, waiting for the command |
+| SPEAKING | emerald, thicker | microphone level is above the noise floor |
+| PROCESSING | amber | a command was recognised, the key is being sent |
+| COMMAND SENT | emerald, full ring | done, fades after a second |
+| NOT RECOGNIZED | rose | heard speech that matched no command |
+
+The ring is driven by the microphone itself: `winmm` waveIn captures 100 ms
+blocks, root-mean-square gives the level, and the arc length, thickness and
+inner pulse follow it. Capture only runs while the tile is visible. If the
+device cannot be opened, the ring keeps animating without the bounce and no
+error is shown. Turn it off with **Voice ring** in the tray menu.
+
+<img src="docs/voicekeys-ring.png" alt="Voice ring states and wake word editor" width="820">
+
+## Wake word
+
+The phrase before a command defaults to **computer**. To change it: tray menu
+-> **Set wake word...**, type a short lowercase phrase such as `hey computer`,
+save. The grammar rebuilds immediately, so the next command uses the new word;
+the setting is kept in `HKCU\Software\VoiceKeys` and survives restarts.
+
+Pick a common English word or two. The Windows recogniser only hears words in
+its own lexicon, so an invented name will be recognised poorly; `computer`,
+`jarvis`, `assistant` or `hey computer` all work.
 
 ## Add your own commands
 
@@ -165,6 +200,7 @@ The app has no network code at all.
 - `Program.cs` - tray app, speech engine, commands, C# 5 compatible.
 - `Ui.cs` - Monolith Technical Grid theme, command panel and tray menu renderer.
 - `Actions.cs` - reads `commands.txt` and runs url / app / key / media actions.
+- `VoiceRing.cs` - ring tile, microphone level capture and wake word editor.
 - `commands.txt` - your own phrases, with a few examples.
 - `VoiceKeys.csproj` - SDK-style project targeting .NET Framework 4.8.
 - `app.ico` - tray/exe icon.
